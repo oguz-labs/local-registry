@@ -1,0 +1,129 @@
+---
+# ServiceAccount for garbage collection CronJob
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: registry-gc
+  namespace: docker-registry
+  labels:
+    app: registry
+---
+# Role with minimal permissions to scale the registry deployment
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: registry-gc
+  namespace: docker-registry
+  labels:
+    app: registry
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "patch", "update"]
+    resourceNames: ["registry"]
+---
+# RoleBinding to grant ServiceAccount the permissions
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: registry-gc
+  namespace: docker-registry
+  labels:
+    app: registry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: registry-gc
+subjects:
+  - kind: ServiceAccount
+    name: registry-gc
+    namespace: docker-registry
+---
+# CronJob for garbage collection
+# Runs daily at 03:30 UTC
+# WARNING: This scales down the registry during garbage collection!
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: registry-garbage-collect
+  namespace: docker-registry
+  labels:
+    app: registry
+spec:
+  schedule: "30 3 * * *"  # Daily at 03:30 UTC
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: registry-gc
+        spec:
+          serviceAccountName: registry-gc
+          restartPolicy: OnFailure
+          containers:
+            - name: garbage-collect
+              image: bitnami/kubectl:latest
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -e
+                  echo "Starting garbage collection at $(date)"
+
+                  # Scale down the registry deployment to 0
+                  echo "Scaling down registry deployment..."
+                  kubectl scale deployment/registry --replicas=0 -n docker-registry
+
+                  # Wait for deployment to scale down
+                  echo "Waiting for registry to stop..."
+                  kubectl wait --for=delete pod -l app=registry -n docker-registry --timeout=120s || true
+                  sleep 10
+
+                  # Run garbage collection
+                  echo "Running garbage collection..."
+                  kubectl run registry-gc-temp \
+                    --image=registry:2 \
+                    --restart=Never \
+                    --rm -i \
+                    -n docker-registry \
+                    --overrides='{
+                      "spec": {
+                        "containers": [{
+                          "name": "registry-gc",
+                          "image": "registry:2",
+                          "command": ["/bin/registry", "garbage-collect", "/etc/docker/registry/config.yml"],
+                          "volumeMounts": [{
+                            "name": "registry-storage",
+                            "mountPath": "/var/lib/registry"
+                          }]
+                        }],
+                        "volumes": [{
+                          "name": "registry-storage",
+                          "persistentVolumeClaim": {
+                            "claimName": "registry-pvc"
+                          }
+                        }]
+                      }
+                    }' \
+                    --attach=true \
+                    --timeout=600s
+
+                  # Scale back up the registry deployment to 1
+                  echo "Scaling up registry deployment..."
+                  kubectl scale deployment/registry --replicas=1 -n docker-registry
+
+                  # Wait for deployment to be ready
+                  echo "Waiting for registry to be ready..."
+                  kubectl wait --for=condition=available deployment/registry -n docker-registry --timeout=120s
+
+                  echo "Garbage collection completed at $(date)"
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "100m"
+                limits:
+                  memory: "128Mi"
+                  cpu: "200m"

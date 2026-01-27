@@ -7,8 +7,8 @@ metadata:
   labels:
     app: registry
   annotations:
-    # Ingress class for ingress-nginx
-    kubernetes.io/ingress.class: "nginx"
+    # Ingress class for ingress-nginx (deprecated annotation, use ingressClassName instead)
+    # kubernetes.io/ingress.class: "nginx"
     # Enable large image pushes (0 = unlimited)
     nginx.ingress.kubernetes.io/proxy-body-size: "0"
     # Timeouts for large uploads
@@ -21,6 +21,7 @@ metadata:
     # SSL redirect
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
 spec:
+  ingressClassName: nginx
   tls:
     - hosts:
         - registry.local

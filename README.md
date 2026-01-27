@@ -18,7 +18,8 @@ This repository provides a complete Kubernetes setup for deploying a private Doc
 1. **Kubernetes cluster** (v1.19+)
 2. **kubectl** configured to access your cluster
 3. **Ingress-nginx controller** installed (for Ingress)
-   - Install with: `kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.8.1/deploy/static/provider/cloud/deploy.yaml`
+   - Install with: `kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/cloud/deploy.yaml`
+   - Or check the [official documentation](https://kubernetes.github.io/ingress-nginx/deploy/) for the latest version
 4. **htpasswd** utility for generating auth credentials (from apache2-utils package)
 5. **openssl** for generating TLS certificates (optional, for testing)
 
@@ -188,6 +189,22 @@ sudo systemctl restart docker
 - Add `"insecure-registries": ["registry.local"]` to the JSON configuration
 - Apply & Restart
 
+**Note:** The above configuration is for the Docker daemon. To trust self-signed certificates properly:
+
+**Linux:**
+```bash
+# Copy the certificate to Docker's trusted CA directory
+sudo mkdir -p /etc/docker/certs.d/registry.local
+sudo cp tls.crt /etc/docker/certs.d/registry.local/ca.crt
+sudo systemctl restart docker
+```
+
+**macOS (Docker Desktop):**
+- Add the certificate to Keychain Access and trust it for SSL
+
+**Windows (Docker Desktop):**
+- Add the certificate to the Trusted Root Certification Authorities
+
 ### Push an Image
 
 ```bash
@@ -218,13 +235,13 @@ curl -k -u admin:secretpassword https://registry.local/v2/nginx/tags/list
 ### Delete an Image
 
 ```bash
-# Get the image digest
+# Get the manifest digest (use Docker-Content-Digest header)
 DIGEST=$(curl -k -u admin:secretpassword \
-  -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+  -I -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
   https://registry.local/v2/nginx/manifests/latest \
-  | jq -r '.config.digest')
+  | grep -i docker-content-digest | awk '{print $2}' | tr -d '\r')
 
-# Delete the image
+# Delete the image manifest
 curl -k -u admin:secretpassword -X DELETE \
   https://registry.local/v2/nginx/manifests/$DIGEST
 
@@ -278,7 +295,21 @@ kubectl run registry-gc-manual \
       "containers": [{
         "name": "registry-gc",
         "image": "registry:2",
-        "command": ["/bin/registry", "garbage-collect", "/etc/docker/registry/config.yml"],
+        "command": [
+          "/bin/sh",
+          "-c",
+          "registry garbage-collect /etc/docker/registry/config.yml"
+        ],
+        "env": [
+          {
+            "name": "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY",
+            "value": "/var/lib/registry"
+          },
+          {
+            "name": "REGISTRY_STORAGE_DELETE_ENABLED",
+            "value": "true"
+          }
+        ],
         "volumeMounts": [{
           "name": "registry-storage",
           "mountPath": "/var/lib/registry"
@@ -292,7 +323,11 @@ kubectl run registry-gc-manual \
       }]
     }
   }' \
-  --attach=true
+  --attach=true \
+  --timeout=600s
+
+# Clean up if needed
+kubectl delete pod registry-gc-manual -n docker-registry --ignore-not-found=true
 
 # Scale back up
 kubectl scale deployment/registry --replicas=1 -n docker-registry
@@ -427,11 +462,10 @@ kubectl logs -n ingress-nginx -l app.kubernetes.io/component=controller
 ### Certificate Errors
 
 ```bash
-# For testing, use insecure flag
-docker login --insecure-registry registry.local
+# For testing with self-signed certificates, configure Docker daemon
+# See "Configure Docker for Insecure Registry" section above
 
-# Or configure Docker to trust the certificate
-# Copy tls.crt to /etc/docker/certs.d/registry.local/ca.crt
+# Or trust the certificate on your system (see platform-specific instructions above)
 ```
 
 ### Garbage Collection Fails
@@ -490,8 +524,8 @@ kubectl delete pod backup-pod -n docker-registry
 ### Update Registry Version
 
 ```bash
-# Edit deployment to use new version
-kubectl set image deployment/registry registry=registry:2.8.3 -n docker-registry
+# Edit deployment to use new version (check Docker Hub for latest)
+kubectl set image deployment/registry registry=registry:2 -n docker-registry
 
 # Or edit the deployment directly
 kubectl edit deployment registry -n docker-registry

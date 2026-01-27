@@ -1,7 +1,8 @@
 ---
 # Optional: NodePort Service for local cluster access
 # This allows direct access to the registry without ingress
-# Access via: https://<node-ip>:32000
+# Access via: http://<node-ip>:32000 (HTTP only, no TLS)
+# For TLS, use the Ingress endpoint instead
 apiVersion: v1
 kind: Service
 metadata:
